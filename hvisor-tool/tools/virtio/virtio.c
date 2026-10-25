@@ -1373,7 +1373,7 @@ int virtio_init() {
         goto unmap;
     }
 
-    // Initialize event_monitor used by console and net devices
+    // Initialize event_monitor used by net devices
     initialize_event_monitor();
     log_info("hvisor init okay!");
     return 0;
