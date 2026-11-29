@@ -50,7 +50,7 @@
                     "addr": "0xff9d0000",
                     "len": "0x200",
                     "irq": "0x41",
-                    "img": "202605-rootfs.img",
+                    "img": "/dev/disk/by-partlabel/zone1_rootfs",
                     "status": "enable"
                 },
                 {
@@ -74,6 +74,14 @@
                         "0x44",
                         "0x55"
                     ],
+                    "status": "enable"
+                },
+                {
+                    "type": "blk",
+                    "addr": "0xffa20000",
+                    "len": "0x200",
+                    "irq": "0x6c",
+                    "img": "/dev/disk/by-partlabel/zone1_data",
                     "status": "enable"
                 }
             ]
@@ -185,7 +193,7 @@
                     "addr": "0xffa70000",
                     "len": "0x200",
                     "irq": "0x6a",
-                    "img": "zone2_android.img",
+                    "img": "/dev/disk/by-partlabel/zone2_android",
                     "status": "enable"
                 },
                 {
@@ -193,7 +201,7 @@
                     "addr": "0xffa90000",
                     "len": "0x200",
                     "irq": "0x6b",
-                    "img": "zone2_data.img",
+                    "img": "/dev/disk/by-partlabel/zone2_data",
                     "status": "enable"
                 },
                 {
