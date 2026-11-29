@@ -585,8 +585,9 @@ static int virtio_console_txq_notify_handler(VirtIODevice *vdev,
 
 /*
  * Called from virtio_dev_reset() before the virtqueues are re-initialized.
- * Park both workers so virtqueue_reset() can safely memset the queue structs;
- * they stay parked until the guest kicks a queue again.
+ * Park both workers so virtqueue_reset() can safely memset the queue structs.
+ * They are unparked by the console status callback when the guest driver
+ * signals DRIVER_OK after rebuilding the queues (or by a queue kick).
  */
 static void virtio_console_reset(VirtIODevice *vdev) {
     ConsoleDev *dev = vdev ? vdev->dev : NULL;
@@ -606,6 +607,13 @@ static void virtio_console_reset(VirtIODevice *vdev) {
            !dev->close)
         pthread_cond_wait(&dev->cond, &dev->mtx);
     pthread_mutex_unlock(&dev->mtx);
+}
+
+static void virtio_console_status_changed(VirtIODevice *vdev, uint32_t status) {
+    ConsoleDev *dev = vdev ? vdev->dev : NULL;
+
+    if (dev && (status & VIRTIO_CONFIG_S_DRIVER_OK))
+        console_end_reset(dev);
 }
 
 static void virtio_console_close(VirtIODevice *vdev) {
@@ -665,6 +673,7 @@ const struct virtio_device_ops virtio_console_ops = {
     .init = virtio_console_do_init,
     .close = virtio_console_close,
     .reset = virtio_console_reset,
+    .status_changed = virtio_console_status_changed,
     .notify_handlers =
         {
             [CONSOLE_QUEUE_RX] = virtio_console_rxq_notify_handler,
