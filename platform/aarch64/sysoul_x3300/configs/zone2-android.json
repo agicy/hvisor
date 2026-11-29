@@ -413,7 +413,7 @@
             "addr": "0xffa70000",
             "len": "0x200",
             "irq": "0x6a",
-            "img": "zone2_android.img",
+            "img": "/dev/disk/by-partlabel/zone2_android",
             "status": "enable"
         },
         {
@@ -421,7 +421,7 @@
             "addr": "0xffa90000",
             "len": "0x200",
             "irq": "0x6b",
-            "img": "zone2_data.img",
+            "img": "/dev/disk/by-partlabel/zone2_data",
             "status": "enable"
         },
         {

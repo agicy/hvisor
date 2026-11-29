@@ -2,7 +2,12 @@
     "arch": "arm64",
     "name": "zone1-npu",
     "zone_id": 1,
-    "cpus": [4, 5, 6, 7],
+    "cpus": [
+        4,
+        5,
+        6,
+        7
+    ],
     "memory_regions": [
         {
             "type": "io",
@@ -47,6 +52,12 @@
             "size": "0x1000"
         },
         {
+            "type": "virtio",
+            "physical_start": "0xffa20000",
+            "virtual_start": "0xffa20000",
+            "size": "0x1000"
+        },
+        {
             "type": "io",
             "physical_start": "0xfdab0000",
             "virtual_start": "0xfdab0000",
@@ -75,14 +86,14 @@
         "0x44",
         "0x41",
         "0x42",
-        "0x43",
         "0x45",
         "0x8e",
         "0x8f",
-        "0x90"
+        "0x90",
+        "0x6c"
     ],
     "ivc_configs": [],
-    "kernel_filepath": "./202605-Image",
+    "kernel_filepath": "./zone1-linux-Image",
     "dtb_filepath": "./202609-sysoul_x3300_zone1-linux-npu.dtb",
     "kernel_load_paddr": "0x30400000",
     "dtb_load_paddr": "0x30000000",
