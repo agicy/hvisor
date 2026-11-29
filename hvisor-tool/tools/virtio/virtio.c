@@ -898,6 +898,11 @@ inline bool in_range(uint64_t value, uint64_t lower, uint64_t len) {
 // through ioctl.
 void virtio_inject_irq(VirtQueue *vq) {
     uint16_t last_used_idx, idx, event_idx;
+
+    if (!vq || !vq->avail_ring || !vq->used_ring) {
+        log_debug("virtqueue rings not ready, skip irq injection");
+        return;
+    }
     last_used_idx = vq->last_used_idx;
     vq->last_used_idx = idx = vq->used_ring->idx;
     // read_barrier();
