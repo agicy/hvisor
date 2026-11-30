@@ -418,7 +418,7 @@
 	};
 
 	chosen {
-		bootargs = "earlycon=virtio,mmio,0xff9e0000 console=hvc0 root=/dev/vda rootwait ro";
+		bootargs = "console=hvc0 root=/dev/vda rootwait ro";
 		stdout-path = "/virtio_mmio@0xff9e0000";
 		linux,initrd-start = <872415232>;
 		linux,initrd-end = <874148737>;
