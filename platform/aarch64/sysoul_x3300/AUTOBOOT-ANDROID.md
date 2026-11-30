@@ -441,7 +441,7 @@ zone2 必须用构建侧同步的**非 GKI 6.1.99** 产物，不能用旧 GKI。
 ```
 Linux version 6.1.99 ... clang 17.0.2 ... SMP PREEMPT
 size 37,648,392 bytes,
-sha256 ec14a0b19aa38fe59b5bf8a389c513579c927017a89ec2b3482481e338f4fc77
+sha256 4fb9da3e73a6c77602163fa80c158b75cecbc1cc4294453afa1047fe3072ae59
 ramdisk: boot.img 内的单一 first-stage ramdisk（无 vendor ramdisk）
 ```
 
