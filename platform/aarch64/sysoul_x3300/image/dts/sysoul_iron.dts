@@ -3874,7 +3874,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <0x106 0x107 0x108 0x109>;
 		power-domains = <0x50 0x28>;
-		status = "okay";
+		status = "disabled";
 		no-sdio;
 		no-mmc;
 		bus-width = <0x4>;

@@ -6300,7 +6300,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <0x120 0x121 0x122 0x123>;
 		power-domains = <&power_controller 0x28>;
-		status = "okay";
+		status = "disabled";
 		no-sdio;
 		no-mmc;
 		bus-width = <0x04>;
@@ -7478,7 +7478,7 @@
 		reg-io-width = <0x04>;
 		dmas = <0xf4 0x0b 0xf4 0x0c>;
 		pinctrl-names = "default";
-		pinctrl-0 = <0x17a>;
+		pinctrl-0 = <0x457>;
 		status = "disabled";
 		phandle = <0x2fa>;
 	};
