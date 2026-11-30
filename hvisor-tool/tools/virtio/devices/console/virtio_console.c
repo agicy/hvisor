@@ -44,18 +44,13 @@
  *
  * The MMIO thread (the daemon's virtio request loop) never touches either
  * queue. It only forwards queue kicks through an eventfd and runs the quiesce
- * protocol around device reset:
+ * handshake around device reset:
  *
  *   queue notify  wake the queue's worker
- *   STATUS=0      set dev->reset and take dev->vq_lock; the workers stop
- *                 touching their queues and virtio_dev_reset() may then
- *                 re-initialize the queue structs
- *   post_reset    release dev->vq_lock once the queue structs are cleared
+ *   STATUS=0      set dev->reset, wait until both workers report paused, then
+ *                 let virtio_dev_reset() re-initialize the queue structs
  *   next kick     clear dev->reset and wake both workers
  *   close         set dev->close and join both workers
- *
- * The queue lock deliberately does not cover pty I/O, so a device reset never
- * blocks the MMIO thread behind console traffic.
  *
  * The old single-threaded handler lost data in two ways that this model fixes:
  * it read pty bytes into a trash buffer when the guest had not posted receive
@@ -89,15 +84,19 @@ static void console_drain_wakeup(int efd) {
  * returns true once dev->close is set. @drop, when given, discards per-worker
  * state that must not survive the reset (called with dev->mtx held).
  */
-static bool console_worker_gate(ConsoleDev *dev, void (*drop)(ConsoleDev *)) {
+static bool console_worker_gate(ConsoleDev *dev, bool *paused,
+                                void (*drop)(ConsoleDev *)) {
     bool closing;
 
     pthread_mutex_lock(&dev->mtx);
     if (dev->reset) {
         if (drop)
             drop(dev);
+        *paused = true;
+        pthread_cond_broadcast(&dev->cond);
         while (dev->reset && !dev->close)
             pthread_cond_wait(&dev->cond, &dev->mtx);
+        *paused = false;
     }
     closing = dev->close;
     pthread_mutex_unlock(&dev->mtx);
@@ -111,16 +110,6 @@ static void console_end_reset(ConsoleDev *dev) {
         pthread_cond_broadcast(&dev->cond);
     }
     pthread_mutex_unlock(&dev->mtx);
-}
-
-/* True while the MMIO thread is resetting the device. */
-static bool console_resetting(ConsoleDev *dev) {
-    bool resetting;
-
-    pthread_mutex_lock(&dev->mtx);
-    resetting = dev->reset;
-    pthread_mutex_unlock(&dev->mtx);
-    return resetting;
 }
 
 /* --------------------------------------------------------------------- */
@@ -221,14 +210,9 @@ static void console_rx_deliver_one(ConsoleDev *dev, VirtQueue *vq) {
 static bool console_rx_pump(ConsoleDev *dev, VirtQueue *vq) {
     bool completed = false;
 
-    if (!dev->vq_lock_initialized)
+    if (!vq->avail_ring || !vq->used_ring || console_rx_used(dev) == 0 ||
+        vq_is_empty(vq))
         return false;
-    pthread_mutex_lock(&dev->vq_lock);
-    if (console_resetting(dev) || !vq->avail_ring || !vq->used_ring ||
-        console_rx_used(dev) == 0 || vq_is_empty(vq)) {
-        pthread_mutex_unlock(&dev->vq_lock);
-        return false;
-    }
 
     for (;;) {
         virtqueue_disable_notify(vq);
@@ -241,9 +225,6 @@ static bool console_rx_pump(ConsoleDev *dev, VirtQueue *vq) {
         if (console_rx_used(dev) == 0 || vq_is_empty(vq))
             break;
     }
-    if (completed)
-        virtio_inject_irq(vq);
-    pthread_mutex_unlock(&dev->vq_lock);
     return completed;
 }
 
@@ -258,12 +239,14 @@ static void *console_rx_worker(void *arg) {
     VirtQueue *vq = &vdev->vqs[CONSOLE_QUEUE_RX];
     bool pty_ok = true;
 
-    while (!console_worker_gate(dev, console_rx_drop_pending)) {
+    while (!console_worker_gate(dev, &dev->rx_paused,
+                                console_rx_drop_pending)) {
         struct pollfd fds[2];
         bool ring_full;
         int ret;
 
-        console_rx_pump(dev, vq);
+        if (console_rx_pump(dev, vq))
+            virtio_inject_irq(vq);
         if (pty_ok)
             console_rx_read_pty(dev);
         if (console_rx_used(dev) > 0 && !vq_is_empty(vq))
@@ -392,17 +375,10 @@ static bool console_tx_pump(ConsoleDev *dev, VirtQueue *vq, bool *blocked) {
     bool completed = false;
 
     *blocked = false;
-    if (!dev->vq_lock_initialized)
+    if (!vq->avail_ring || !vq->used_ring)
         return false;
-    pthread_mutex_lock(&dev->vq_lock);
-    if (console_resetting(dev) || !vq->avail_ring || !vq->used_ring) {
-        pthread_mutex_unlock(&dev->vq_lock);
+    if (dev->tx_iov_count == 0 && vq_is_empty(vq))
         return false;
-    }
-    if (dev->tx_iov_count == 0 && vq_is_empty(vq)) {
-        pthread_mutex_unlock(&dev->vq_lock);
-        return false;
-    }
 
     for (;;) {
         enum console_tx_step step;
@@ -421,9 +397,6 @@ static bool console_tx_pump(ConsoleDev *dev, VirtQueue *vq, bool *blocked) {
         if (*blocked || vq_is_empty(vq))
             break;
     }
-    if (completed)
-        virtio_inject_irq(vq);
-    pthread_mutex_unlock(&dev->vq_lock);
     return completed;
 }
 
@@ -437,12 +410,14 @@ static void *console_tx_worker(void *arg) {
     ConsoleDev *dev = vdev->dev;
     VirtQueue *vq = &vdev->vqs[CONSOLE_QUEUE_TX];
 
-    while (!console_worker_gate(dev, console_tx_drop_pending)) {
+    while (!console_worker_gate(dev, &dev->tx_paused,
+                                console_tx_drop_pending)) {
         struct pollfd fds[2];
         bool blocked = false;
         int ret;
 
-        console_tx_pump(dev, vq, &blocked);
+        if (console_tx_pump(dev, vq, &blocked))
+            virtio_inject_irq(vq);
 
         fds[0].fd = dev->tx_kick_efd;
         fds[0].events = POLLIN;
@@ -572,12 +547,6 @@ static int virtio_console_init(VirtIODevice *vdev) {
     }
     dev->mtx_initialized = true;
 
-    if (pthread_mutex_init(&dev->vq_lock, NULL) != 0) {
-        log_error("console: failed to initialize the queue lock");
-        return -1;
-    }
-    dev->vq_lock_initialized = true;
-
     if (pthread_cond_init(&dev->cond, NULL) != 0) {
         log_error("console: failed to initialize the condvar");
         return -1;
@@ -616,16 +585,14 @@ static int virtio_console_txq_notify_handler(VirtIODevice *vdev,
 
 /*
  * Called from virtio_dev_reset() before the virtqueues are re-initialized.
- * Mark the device as resetting, then take the queue-access lock: once this
- * returns, no worker is inside a virtqueue operation and the queues are
- * quiesced.  The lock is held across virtqueue_reset() and released by
- * virtio_console_post_reset().  Pty I/O is not part of this handshake, so the
- * MMIO thread never waits for console traffic to drain.
+ * Park both workers so virtqueue_reset() can safely memset the queue structs.
+ * They are unparked by the console status callback when the guest driver
+ * signals DRIVER_OK after rebuilding the queues (or by a queue kick).
  */
 static void virtio_console_reset(VirtIODevice *vdev) {
     ConsoleDev *dev = vdev ? vdev->dev : NULL;
 
-    if (!dev || !dev->mtx_initialized || !dev->vq_lock_initialized)
+    if (!dev || !dev->mtx_initialized)
         return;
 
     pthread_mutex_lock(&dev->mtx);
@@ -634,27 +601,12 @@ static void virtio_console_reset(VirtIODevice *vdev) {
     console_wake(dev->rx_kick_efd);
     console_wake(dev->tx_kick_efd);
 
-    pthread_mutex_lock(&dev->vq_lock);
-    dev->vq_lock_held = true;
-
-    /*
-     * A pending TX chain points into guest buffers that the driver may reuse
-     * as soon as it considers the device reset.  Drop it while the queue lock
-     * excludes the TX worker's pump.  The staging ring is host memory and is
-     * kept for delivery to the rebuilt queues.
-     */
     pthread_mutex_lock(&dev->mtx);
-    console_tx_drop_pending(dev);
+    while (((dev->rx_thread_started && !dev->rx_paused) ||
+            (dev->tx_thread_started && !dev->tx_paused)) &&
+           !dev->close)
+        pthread_cond_wait(&dev->cond, &dev->mtx);
     pthread_mutex_unlock(&dev->mtx);
-}
-
-static void virtio_console_post_reset(VirtIODevice *vdev) {
-    ConsoleDev *dev = vdev ? vdev->dev : NULL;
-
-    if (!dev || !dev->vq_lock_held)
-        return;
-    dev->vq_lock_held = false;
-    pthread_mutex_unlock(&dev->vq_lock);
 }
 
 static void virtio_console_status_changed(VirtIODevice *vdev, uint32_t status) {
@@ -689,8 +641,6 @@ static void virtio_console_close(VirtIODevice *vdev) {
             close(dev->tx_kick_efd);
         if (dev->cond_initialized)
             pthread_cond_destroy(&dev->cond);
-        if (dev->vq_lock_initialized)
-            pthread_mutex_destroy(&dev->vq_lock);
         if (dev->mtx_initialized)
             pthread_mutex_destroy(&dev->mtx);
         if (dev->master_fd >= 0)
@@ -723,7 +673,6 @@ const struct virtio_device_ops virtio_console_ops = {
     .init = virtio_console_do_init,
     .close = virtio_console_close,
     .reset = virtio_console_reset,
-    .post_reset = virtio_console_post_reset,
     .status_changed = virtio_console_status_changed,
     .notify_handlers =
         {

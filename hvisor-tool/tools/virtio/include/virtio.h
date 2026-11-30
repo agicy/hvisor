@@ -159,10 +159,6 @@ struct virtio_device_ops {
     int (*init)(VirtIODevice *vdev, const VirtioDeviceParams *params);
     void (*close)(VirtIODevice *vdev);
     void (*reset)(VirtIODevice *vdev);
-    // Called after virtio_dev_reset() has re-initialized the virtqueues.
-    // Pairs with reset() for devices that need to release a queue lock that
-    // must be held across virtqueue_reset().
-    void (*post_reset)(VirtIODevice *vdev);
     void (*status_changed)(VirtIODevice *vdev, uint32_t status);
 #define VIRTIO_MAX_VQUEUES 4
     int (*notify_handlers[VIRTIO_MAX_VQUEUES])(VirtIODevice *, VirtQueue *);
