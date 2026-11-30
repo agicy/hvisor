@@ -204,6 +204,8 @@ void virtio_dev_reset(VirtIODevice *vdev) {
     for (uint32_t i = 0; i < vdev->vqs_len; i++) {
         virtqueue_reset(&vdev->vqs[i], i);
     }
+    if (ops && ops->post_reset)
+        ops->post_reset(vdev);
     vdev->activated = false;
 }
 

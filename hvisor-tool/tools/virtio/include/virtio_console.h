@@ -39,7 +39,6 @@ typedef struct virtio_console_dev {
     int rx_kick_efd;   /* eventfd: guest added receive buffers */
     pthread_t rx_tid;
     bool rx_thread_started;
-    bool rx_paused;    /* parked in the reset wait, queues untouched */
     uint8_t *rx_buf;   /* staging ring, [rx_tail, rx_head) is pending data */
     size_t rx_head;
     size_t rx_tail;
@@ -49,12 +48,21 @@ typedef struct virtio_console_dev {
     int tx_kick_efd;   /* eventfd: guest queued output descriptors */
     pthread_t tx_tid;
     bool tx_thread_started;
-    bool tx_paused;    /* parked in the reset wait, queues untouched */
     struct iovec tx_iov[VIRTQUEUE_CONSOLE_MAX_SIZE];
     unsigned int tx_iov_count;
     unsigned int tx_iov_pos;
     uint16_t tx_desc_idx;
     size_t tx_written;
+
+    /*
+     * Serializes virtqueue access: the RX/TX workers hold it while they read
+     * or write a queue and the guest buffers, and the reset path holds it
+     * across virtqueue_reset().  It never covers pty I/O, so a reset does not
+     * have to wait for console traffic to drain.
+     */
+    pthread_mutex_t vq_lock;
+    bool vq_lock_initialized;
+    bool vq_lock_held; /* vq_lock taken by reset(), released in post_reset() */
 
     /* Lifecycle state, shared by the workers and the MMIO thread. */
     pthread_mutex_t mtx;
