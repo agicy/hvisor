@@ -25,16 +25,17 @@
  *     stays in the u-boot state, scmi requests manage gating only
  *   - mali-supply/vop-supply removed (vdd regulators live behind the
  *     root zone's SPI2 PMIC); GPU DVFS must be validated at fixed freq
- *   - pwm1 "active" pinctrl stripped (pin mux regs live in pmu-grf,
- *     which stays with root) - backlight pin mux comes from u-boot
+ *   - pwm1 keeps an "active" pinctrl state because rockchip-pwm probes
+ *     require it; the backlight pin mux is applied by the guest pinctrl
+ *     driver (the pwm1m0 pin group is local to this zone2 DTB)
  *
  * Android 14 note: this file is still derived from the 5.10 device set.
  * The storage path is now virtio-blk, and the 6.1 base DTS should be
  * used as the reference when porting the remaining GPU/VOP/DSI nodes.
  * CONFIG_ARM_SCMI_TRANSPORT_VIRTIO is required.
  *
- * DISPLAY DCLK WORKAROUND (fake dclk) - NOT APPLIED IN THIS FILE
- * --------------------------------------------------------------
+ * DISPLAY DCLK WORKAROUND (fake dclk) - APPLIED IN THIS FILE
+ * ----------------------------------------------------------
  * Problem: the VOP dclk clocks (scmi_clk 6..9 and 11..13) have no
  * clk_hw parent, so rockchip_drm_dclk_round_rate/set_rate() return 0.
  * The VOP logs "set dclk_vop3 to 0, get 198000000", DSI bandwidth is
@@ -136,6 +137,25 @@
 	#address-cells = <0x02>;
 	#size-cells = <0x02>;
 	model = "Rockchip RK3588 XIUOS Board (Zone2 Android + VirtIO-SCMI)";
+
+	/* Fake dclk for the VOP: the virtio-SCMI clock provider has no
+	 * clk_hw parent, so dclk round/set_rate would return 0.  Root
+	 * Linux programs the real dclk_vop3 to 62,526,316 Hz before zone2
+	 * starts (hvisor-dclk.service); this fixed clock keeps the guest
+	 * VOP/DSI timings consistent with that rate. */
+	dclk_parent: dclk-parent {
+		compatible = "fixed-clock";
+		#clock-cells = <0x00>;
+		clock-frequency = <0x3ba136c>;
+	};
+
+	dclk_fake: dclk-fake {
+		compatible = "fixed-factor-clock";
+		clocks = <&dclk_parent>;
+		#clock-cells = <0x00>;
+		clock-div = <0x01>;
+		clock-mult = <0x01>;
+	};
 
 	aliases {
 		csi2dcphy0 = "/csi2-dcphy0";
@@ -3952,7 +3972,7 @@
 		reg = <0x00 0xfdd90000 0x00 0x4200 0x00 0xfdd95000 0x00 0x1000>;
 		reg-names = "regs", "gamma_lut";
 		interrupts = <0x00 0x9c 0x04>;
-		clocks = <&scmi_clk 4 &scmi_clk 5 &scmi_clk 6 &scmi_clk 7 &scmi_clk 8 &scmi_clk 9 &scmi_clk 10 &scmi_clk 11 &scmi_clk 12 &scmi_clk 13>;
+		clocks = <&scmi_clk 4 &scmi_clk 5 &dclk_fake &dclk_fake &dclk_fake &dclk_fake &scmi_clk 10 &dclk_fake &dclk_fake &dclk_fake>;
 		clock-names = "aclk_vop", "hclk_vop", "dclk_vp0", "dclk_vp1", "dclk_vp2", "dclk_vp3", "pclk_vop", "dclk_src_vp0", "dclk_src_vp1", "dclk_src_vp2";
 		resets = <&scmi_rst 0 &scmi_rst 1 &scmi_rst 2 &scmi_rst 3 &scmi_rst 4 &scmi_rst 5>;
 		reset-names = "axi", "ahb", "dclk_vp0", "dclk_vp1", "dclk_vp2", "dclk_vp3";
@@ -4335,7 +4355,7 @@
 				native-mode = <0xdd>;
 
 				timing0 {
-					clock-frequency = <0x3dfd240>;
+					clock-frequency = <0x3ba136c>;
 					hactive = <0x400>;
 					vactive = <0x258>;
 					hfront-porch = <0xa0>;
