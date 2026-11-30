@@ -449,6 +449,12 @@ strings -a zone2-android14-Image | grep 'Linux version'
 
 非 GKI 的 kernel/vendor 修改体现在 `zone2-android14-Image` + `zone2-android14-vendor-ramdisk`（vermagic 6.1.99）+ `zone2_android.img` 里。注意：fake dclk/DTB、WiFi/BT feature XML、屏幕设置**不在 kernel 镜像里**，按 §3/§4.1 单独做；deploy 里现在的 `zone2-android14.dtb` 还是标准 175,393 字节版本，fake dclk 只在板上的 `/opt/hvisor/zone2-android14.dtb`。
 
+非 GKI 与 DTB 的关系（容易混淆，构建侧务必对齐）：
+
+- 非 GKI kernel 构建会从 vendor/kernel 树的 DTS 生成/使用 board DTB/DTBO（通常在 `vendor_boot`/`dtbo` 里）；GKI 路径则使用 vendor 提供的 DTB。切换到非 GKI 后，这套 board DTB/DTBO 会随非 GKI 构建一起更新。
+- 但 hvisor 给 zone2 加载的是 `/opt/hvisor/zone2-android14.dtb`，由本仓库 `platform/aarch64/sysoul_x3300/image/dts/zone2-android.dts` 编译，**不是** Android 构建产物里的那个 DTB。两者必须同步：非 GKI 的 DTS 若改了 panel/VOP/USB/PHY/时钟等，需要镜像到 hvisor zone2 DTS；fake dclk 也在 hvisor zone2 DTB 里，非 GKI 重建不会自动带上。
+- U-Boot 使用的 board DTB（`rk3588-sysoul_x3300.dtb`）来自 U-Boot 树，SD 禁用 + UART5 m0 的改动要在 U-Boot board DTS 做（§5），与 Android 非 GKI 的 DTB 又是两份。
+
 Android userspace 检查清单：
 
 - [ ] `android.hardware.wifi.direct.xml` 同时包含 `android.hardware.wifi` + `android.hardware.wifi.direct`
