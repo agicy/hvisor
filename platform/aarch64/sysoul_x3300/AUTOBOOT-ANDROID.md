@@ -462,8 +462,8 @@ strings -a zone2-android14-Image | grep 'Linux version'
 
 Android userspace 检查清单：
 
-- [ ] `android.hardware.wifi.direct.xml` 同时包含 `android.hardware.wifi` + `android.hardware.wifi.direct`
-- [ ] 所有 `*bluetooth*.xml` 的 feature 清空/删除
+- [x] `android.hardware.wifi.direct.xml` 同时包含 `android.hardware.wifi` + `android.hardware.wifi.direct`
+- [x] 所有 `*bluetooth*.xml` 的 feature 清空/删除（`BOARD_BLUETOOTH_SUPPORT=false`，构建后检查）
 - [x] 屏幕常亮/亮度/旋转默认值（SettingsProvider overlay）
 - [x] 开机 wakelock（`vendor/bin/sysoul-wakelock.sh` + `init.sysoul.rc`）
 - [ ] 保留 vold、console、boot.img 的 first-stage ramdisk
