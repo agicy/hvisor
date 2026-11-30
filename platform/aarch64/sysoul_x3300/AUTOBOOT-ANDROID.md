@@ -339,6 +339,8 @@ done
 
 - 不要依赖 `svc power stayon true`：当前镜像里会报 `app_process: libnativeloader.so not found`。用上面的 settings + wakelock。
 - 构建期推荐：在 SettingsProvider 的 defaults overlay 里设 `def_screen_off_timeout`、`def_screen_brightness`、`def_accelerometer_rotation`、`def_user_rotation` 等默认值；或在 system 分区放一个开机 oneshot 服务执行上面的命令 + wakelock。settings 存在 `/data`，首次开机后持久。
+- 本项目已实现：`device/rockchip/rk3588/sysoul_x3300/overlay/.../SettingsProvider/.../defaults.xml` +
+  `vendor/bin/sysoul-wakelock.sh`（`init.sysoul.rc`，`late_start`），等效于上面的 settings + wakelock。
 - 实验手段（可选）：`setprop ctl.stop suspend-service`、`setprop ctl.stop android.system.suspend-service`；生产建议用 wakelock + 常亮设置。
 
 ### 3.3 旋转 3
@@ -405,7 +407,7 @@ boot-recovery --prompt_and_wipe_data --reason=RescueParty
 | `zone0.dtb` | 本仓库 `c5fd7074` 之后构建；SD 禁用 |
 | `sysoul_iron.dtb` | 同上；SD 禁用 |
 | `rk3588-sysoul_x3300.dtb` | U-Boot board DTB；SD 禁用 + UART5 m0（见 §5） |
-| `zone1-linux-npu.dtb` / `202609-sysoul_x3300_zone1-linux-npu.dtb` | `83ca954f` 之后构建；无 `earlycon`（6652 bytes） |
+| `zone1-linux-npu.dtb` / `sysoul_x3300_zone1-linux-npu.dtb` | `83ca954f` 之后构建；无 `earlycon`（6652 bytes） |
 | `zone2-android14.dtb` / `zone2-android.dtb` | **fake dclk 版本**（§3.4） |
 | `Image` | zone0/zone1 kernel；保留 `clk_ignore_unused` |
 | `zone1-initramfs.cpio.gz` | zone1 ramdisk |
@@ -421,7 +423,7 @@ deploy 目录里 `hvisor_boot.ext4`、`Image/hvisor_boot.ext4`、`boot/hvisor_bo
 - [ ] `/opt/hvisor/hvisor`：分支工具（实验室板上是 60623739 字节的 debug 构建；不要用 deploy 旧 5.6 MB 版本）
 - [ ] `/opt/hvisor/hvisor.ko`：与 `hvisor.bin` 匹配
 - [ ] `/opt/hvisor/configs/`：`zones-npu-android.json`、`zone1-linux-npu.json`、`zone2-android.json`
-- [ ] `/opt/hvisor/zone1-linux-Image`、`202609-sysoul_x3300_zone1-linux-npu.dtb`、`zone1-initramfs.cpio.gz`
+- [ ] `/opt/hvisor/zone1-linux-Image`、`sysoul_x3300_zone1-linux-npu.dtb`、`zone1-initramfs.cpio.gz`
 - [ ] `/opt/hvisor/zone2-android14-Image`、`-ramdisk`（boot.img 单 ramdisk，无 vendor ramdisk）、**fake `zone2-android14.dtb`**
 - [ ] `/opt/hvisor/clkset`（静态）
 - [ ] `/opt/hvisor/set-dclk.sh`
@@ -462,8 +464,8 @@ Android userspace 检查清单：
 
 - [ ] `android.hardware.wifi.direct.xml` 同时包含 `android.hardware.wifi` + `android.hardware.wifi.direct`
 - [ ] 所有 `*bluetooth*.xml` 的 feature 清空/删除
-- [ ] 屏幕常亮/亮度/旋转默认值（SettingsProvider overlay 或开机服务）
-- [ ] 开机 wakelock（`/sys/power/wake_lock`）
+- [x] 屏幕常亮/亮度/旋转默认值（SettingsProvider overlay）
+- [x] 开机 wakelock（`vendor/bin/sysoul-wakelock.sh` + `init.sysoul.rc`）
 - [ ] 保留 vold、console、boot.img 的 first-stage ramdisk
 - [ ] misc 分区清零（RescueParty BCB）
 

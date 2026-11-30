@@ -94,7 +94,7 @@
     ],
     "ivc_configs": [],
     "kernel_filepath": "./zone1-linux-Image",
-    "dtb_filepath": "./202609-sysoul_x3300_zone1-linux-npu.dtb",
+    "dtb_filepath": "./sysoul_x3300_zone1-linux-npu.dtb",
     "kernel_load_paddr": "0x30400000",
     "dtb_load_paddr": "0x30000000",
     "entry_point": "0x30400000",
