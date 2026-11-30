@@ -32,6 +32,101 @@
  * The storage path is now virtio-blk, and the 6.1 base DTS should be
  * used as the reference when porting the remaining GPU/VOP/DSI nodes.
  * CONFIG_ARM_SCMI_TRANSPORT_VIRTIO is required.
+ *
+ * DISPLAY DCLK WORKAROUND (fake dclk) - NOT APPLIED IN THIS FILE
+ * --------------------------------------------------------------
+ * Problem: the VOP dclk clocks (scmi_clk 6..9 and 11..13) have no
+ * clk_hw parent, so rockchip_drm_dclk_round_rate/set_rate() return 0.
+ * The VOP logs "set dclk_vop3 to 0, get 198000000", DSI bandwidth is
+ * about 40700 instead of 416846, and the panel never initializes
+ * (DCS -110, black screen).
+ *
+ * A workaround was validated on the lab board: a fake fixed clock in
+ * this DTS for the guest side, plus a root-side service that programs
+ * the real dclk to the same rate.  It is documented here instead of
+ * applied because the fake nodes must stay in sync with the root rate.
+ *
+ * 1) Add a fixed 62,526,316 Hz clock and a 1:1 fixed-factor child at
+ *    the root of this DTS.  The phandle numbers below are examples;
+ *    this source uses numeric phandles, so pick free ones or labels.
+ *
+ *      dclk-parent {
+ *          compatible = "fixed-clock";
+ *          #clock-cells = <0>;
+ *          clock-frequency = <0x3ba136c>;   // 62,526,316 Hz
+ *          phandle = <0x06>;
+ *      };
+ *      dclk-fake {
+ *          compatible = "fixed-factor-clock";
+ *          clocks = <0x06>;
+ *          #clock-cells = <0>;
+ *          clock-div = <1>;
+ *          clock-mult = <1>;
+ *          phandle = <0x07>;
+ *      };
+ *
+ * 2) In vop@fdd90000 replace the dclk inputs (dclk_vp0..3 = scmi_clk
+ *    ids 6..9, dclk_src_vp0..2 = ids 11..13) with dclk-fake:
+ *
+ *      original:
+ *      clocks = <&scmi_clk 4 &scmi_clk 5 &scmi_clk 6 &scmi_clk 7
+ *                &scmi_clk 8 &scmi_clk 9 &scmi_clk 10 &scmi_clk 11
+ *                &scmi_clk 12 &scmi_clk 13>;
+ *      workaround:
+ *      clocks = <&scmi_clk 4 &scmi_clk 5 &dclk-fake &dclk-fake
+ *                &dclk-fake &dclk-fake &scmi_clk 10 &dclk-fake
+ *                &dclk-fake &dclk-fake>;
+ *
+ *    clock-names is unchanged.
+ *
+ * 3) Set the enabled 1024x600 panel's timing0 clock-frequency from
+ *    0x3dfd240 (65 MHz) to 0x3ba136c (62,526,316 Hz), so the DSI PLL
+ *    and the fake dclk agree.  With this the lab board reports DSI
+ *    bandwidth 416846 x 4 Kbps and the panel initializes.
+ *
+ * 4) Root Linux must program the real dclk (SCMI clock id 17,
+ *    dclk_vop3) to the same rate before zone2 initializes the display.
+ *    /opt/hvisor ships "clkset", a static aarch64 helper that calls
+ *    /dev/hvisor with HVISOR_SCMI_CLOCK_IOCTL (subcmd RATE_SET 0x05,
+ *    zone_id 2, clock_id 17, rate 62526316), plus a retry service:
+ *
+ *      /opt/hvisor/set-dclk.sh:
+ *        #!/bin/sh
+ *        mount -t debugfs none /sys/kernel/debug 2>/dev/null
+ *        for i in $(seq 1 120); do
+ *            [ "$(cat /sys/kernel/debug/clk/dclk_vop3/clk_rate \
+ *                 2>/dev/null)" = "62526316" ] && exit 0
+ *            /opt/hvisor/clkset 17 62526316 >/dev/null 2>&1
+ *            sleep 1
+ *        done
+ *        exit 1
+ *
+ *      /etc/systemd/system/hvisor-dclk.service:
+ *        [Unit]
+ *        Description=Set VOP dclk for zone2 display (62.5MHz workaround)
+ *        After=hvisor-virtio.service
+ *        Before=hvisor-zones.service
+ *        [Service]
+ *        Type=oneshot
+ *        ExecStart=/opt/hvisor/set-dclk.sh
+ *        RemainAfterExit=yes
+ *        [Install]
+ *        WantedBy=multi-user.target
+ *
+ *      systemctl enable hvisor-dclk.service
+ *
+ *    The lab board used only After=hvisor-virtio.service; adding
+ *    Before=hvisor-zones.service guarantees the rate is set before
+ *    start-zones.sh launches zone2.
+ *
+ * Proper fix (not implemented): make virtio-SCMI return real clock
+ * rates (CLOCK_DESCRIBE_RATES with min/max/step) and implement SCMI
+ * v3.2 parent-clock support (SUPPORTS_PARENT_CLOCK bit 28,
+ * CLOCK_POSSIBLE_PARENTS_GET 0xC, CLOCK_PARENT_SET 0xD,
+ * CLOCK_PARENT_GET 0xE, CLOCK_GET_PERMISSIONS 0xF, permission bit 30)
+ * plus the clk-scmi parent callbacks in the 6.1 guest.  Then remove
+ * the fake nodes, restore the scmi_clk clocks and the panel rate, and
+ * drop hvisor-dclk.service.
  */
 /dts-v1/;
 
