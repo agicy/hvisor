@@ -8,7 +8,8 @@
 
 | 提交 | 内容 |
 | --- | --- |
-| `ed1e0970` | non-GKI zone2 单 boot ramdisk、PWM1 pinctrl、去 `force_normal_boot` |
+| `2d595c8d` | 恢复 GKI split boot（vendor+init ramdisk、`force_normal_boot=1`） |
+| `ed1e0970` | non-GKI zone2 单 boot ramdisk、PWM1 pinctrl、去 `force_normal_boot`（已由 `2d595c8d` 恢复） |
 | `fe67377d` | zone2 DTS 增加 fake dclk / root clkset 注释 |
 | `83ca954f` | zone1 bootargs 去掉 `earlycon`（保留 `console=hvc0`） |
 | `c5fd7074` | zone0/sysoul_iron DTS 禁用 SD，UART5 选 m0 |
@@ -406,13 +407,14 @@ boot-recovery --prompt_and_wipe_data --reason=RescueParty
 | `hvisor.bin` | 分支构建（不要用旧 deploy 的 hvisor.bin） |
 | `zone0.dtb` | 本仓库 `c5fd7074` 之后构建；SD 禁用 |
 | `sysoul_iron.dtb` | 同上；SD 禁用 |
-| `rk3588-sysoul_x3300.dtb` | U-Boot board DTB；SD 禁用 + UART5 m0（见 §5） |
+| `rk3588-sysoul_x3300.dtb` | Linux kernel 板级 DTB；U-Boot 自己的 DTB 在 `uboot.img` 的 FIT 里（SD 禁用，见 §5） |
 | `zone1-linux-npu.dtb` / `sysoul_x3300_zone1-linux-npu.dtb` | `83ca954f` 之后构建；无 `earlycon`（6652 bytes） |
 | `zone2-android14.dtb` / `zone2-android.dtb` | **fake dclk 版本**（§3.4） |
 | `Image` | zone0/zone1 kernel；保留 `clk_ignore_unused` |
 | `zone1-initramfs.cpio.gz` | zone1 ramdisk |
-| `zone2-android14-Image` | 非 GKI Android kernel |
-| `zone2-android14-ramdisk` | boot.img 的单一 first-stage ramdisk（非 GKI，无 vendor ramdisk） |
+| `zone2-android14-Image` | kernel-6.1 构建的 vendor GKI Image（带 virtio/SCMI 配置） |
+| `zone2-android14-ramdisk` | `init_boot.img` 的 generic ramdisk |
+| `zone2-android14-vendor-ramdisk` | `vendor_boot.img` 的 vendor ramdisk（first_stage_ramdisk/fstab + modules） |
 | `boot.scr` | bootargs，不要覆盖 |
 | `u-boot.bin` | 带 AMP CONFIG 的 U-Boot |
 
@@ -424,7 +426,7 @@ deploy 目录里 `hvisor_boot.ext4`、`Image/hvisor_boot.ext4`、`boot/hvisor_bo
 - [ ] `/opt/hvisor/hvisor.ko`：与 `hvisor.bin` 匹配
 - [ ] `/opt/hvisor/configs/`：`zones-npu-android.json`、`zone1-linux-npu.json`、`zone2-android.json`
 - [ ] `/opt/hvisor/zone1-linux-Image`、`sysoul_x3300_zone1-linux-npu.dtb`、`zone1-initramfs.cpio.gz`
-- [ ] `/opt/hvisor/zone2-android14-Image`、`-ramdisk`（boot.img 单 ramdisk，无 vendor ramdisk）、**fake `zone2-android14.dtb`**
+- [ ] `/opt/hvisor/zone2-android14-Image`、`-ramdisk`、`-vendor-ramdisk`、**fake `zone2-android14.dtb`**
 - [ ] `/opt/hvisor/clkset`（静态）
 - [ ] `/opt/hvisor/set-dclk.sh`
 - [ ] `/etc/systemd/system/hvisor-dclk.service` + enable 符号链接
@@ -434,31 +436,45 @@ deploy 目录里 `hvisor_boot.ext4`、`Image/hvisor_boot.ext4`、`boot/hvisor_bo
 - [ ] `network/zone0-net.sh`、`zone1-net.sh`、`zone2-net.sh`
 - [ ] root bootargs 保留 `clk_ignore_unused`；zone1 不要 `earlycon`
 
-### 4.3 Android 镜像（非 GKI 基线）
+### 4.3 Android 镜像（GKI 基线）
 
-zone2 必须用构建侧同步的**非 GKI 6.1.99** 产物，不能用旧 GKI。当前非 GKI 产物是：
+zone2 使用 GKI split boot：
 
-```
-Linux version 6.1.99 ... clang 17.0.2 ... SMP PREEMPT
-size 37,648,392 bytes,
-sha256 4fb9da3e73a6c77602163fa80c158b75cecbc1cc4294453afa1047fe3072ae59
-ramdisk: boot.img 内的单一 first-stage ramdisk（无 vendor ramdisk）
-```
-
-`update-check/`、`update-check2/` 里还留着旧 GKI `6.1.112-android14-11-g7b2b6c0f358a-ab12670093`（35,289,600 bytes），**不要用**。构建/烧录前用下面命令核对：
-
-```sh
-strings -a zone2-android14-Image | grep 'Linux version'
-# 期望包含 6.1.99；出现 6.1.112-android14-11-... 就是旧 GKI
+```text
+boot.img        -> GKI kernel
+init_boot.img   -> generic ramdisk
+vendor_boot.img -> vendor ramdisk（first_stage_ramdisk/fstab + vendor modules）
 ```
 
-非 GKI 的 kernel 修改体现在 `zone2-android14-Image`；Android 的 `boot.img` 带单一 first-stage ramdisk，`update-android-zone2.sh` 把它解成 `zone2-android14-ramdisk`，zone2 config 只有一个 module，加载地址 `0x5b000000`。注意：fake dclk/DTB、WiFi/BT feature XML、屏幕设置**不在 kernel 镜像里**，按 §3/§4.1 单独做；fake dclk 现在已写进本仓库 zone2 DTS，重新构建 zone2 DTB 后会随 `hvisor_boot` 一起更新。
+当前构建出的 vendor Image 是：
 
-非 GKI 与 DTB 的关系（容易混淆，构建侧务必对齐）：
+```text
+size 36,014,592 bytes
+sha256 86c47c78db4adbbdbddb30b7518f83e32649a64a2d189a3e81eed491492de0c7
+```
 
-- 非 GKI kernel 构建会从 vendor/kernel 树的 DTS 生成/使用 board DTB/DTBO（通常在 `vendor_boot`/`dtbo` 里）；GKI 路径则使用 vendor 提供的 DTB。切换到非 GKI 后，这套 board DTB/DTBO 会随非 GKI 构建一起更新。
-- 但 hvisor 给 zone2 加载的是 `/opt/hvisor/zone2-android14.dtb`，由本仓库 `platform/aarch64/sysoul_x3300/image/dts/zone2-android.dts` 编译，**不是** Android 构建产物里的那个 DTB。两者必须同步：非 GKI 的 DTS 若改了 panel/VOP/USB/PHY/时钟等，需要镜像到 hvisor zone2 DTS；fake dclk 也在 hvisor zone2 DTB 里，非 GKI 重建不会自动带上。
-- U-Boot 使用的 board DTB（`rk3588-sysoul_x3300.dtb`）来自 U-Boot 树，SD 禁用 + UART5 m0 的改动要在 U-Boot board DTS 做（§5），与 Android 非 GKI 的 DTB 又是两份。
+hvisor-tool 实际加载的是 kernel-6.1 构建出的 vendor Image（带
+`CONFIG_VIRTIO_MMIO/BLK/NET/CONSOLE` 和 SCMI virtio），不是 boot.img 里的
+prebuilt GKI kernel。`update-android-zone2.sh` 解包三个镜像，把 kernel 写成
+`zone2-android14-Image`、init_boot ramdisk 写成 `zone2-android14-ramdisk`、
+vendor_boot ramdisk 写成 `zone2-android14-vendor-ramdisk`；zone2 config 有两个
+module（vendor 在 `0x5b000000`，init 紧随 vendor 的 512 字节对齐末尾），DTB 带
+`androidboot.force_normal_boot=1`，init 会切换到 `/first_stage_ramdisk` 并使用
+vendor ramdisk 里的 fstab。
+
+注意：fake dclk/DTB、WiFi/BT feature XML、屏幕设置**不在 kernel 镜像里**，按
+§3/§4.1 单独做；fake dclk 已写进本仓库 zone2 DTS，重新构建 zone2 DTB 后会随
+`hvisor_boot` 一起更新。
+
+GKI 与 DTB 的关系（容易混淆，构建侧务必对齐）：
+
+- GKI 路径使用 vendor 提供的 DTB/DTBO；hvisor 给 zone2 加载的是
+  `/opt/hvisor/zone2-android14.dtb`，由本仓库
+  `platform/aarch64/sysoul_x3300/image/dts/zone2-android.dts` 编译，**不是**
+  Android 构建产物里的那个 DTB。
+- U-Boot 自己的控制 DTB 嵌在 `uboot.img` 的 FIT `fdt` 节点里；`out/boot/rk3588-sysoul_x3300.dtb`
+  是 Linux kernel 板级 DTB，不是 U-Boot DTB，boot.scr 也不会加载它。SD 禁用 +
+  UART5 m0 的改动做在 U-Boot board DTS（§5）。
 
 Android userspace 检查清单：
 
