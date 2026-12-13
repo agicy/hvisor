@@ -16,11 +16,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/time.h>
 #include <termios.h>
+#include <unistd.h>
 
 static ConsoleDev *init_console_dev() {
     ConsoleDev *dev = calloc(1, sizeof(*dev));
@@ -30,10 +33,24 @@ static ConsoleDev *init_console_dev() {
         free(dev);
         return NULL;
     }
+    if (pthread_mutex_init(&dev->tx_mtx, NULL) != 0) {
+        pthread_mutex_destroy(&dev->rx_lock);
+        free(dev);
+        return NULL;
+    }
+    dev->tx_mtx_initialized = true;
+    if (pthread_cond_init(&dev->tx_cond, NULL) != 0) {
+        pthread_mutex_destroy(&dev->tx_mtx);
+        pthread_mutex_destroy(&dev->rx_lock);
+        free(dev);
+        return NULL;
+    }
+    dev->tx_cond_initialized = true;
     dev->config.cols = 80;
     dev->config.rows = 25;
     dev->master_fd = -1;
     dev->slave_keepalive_fd = -1;
+    dev->tx_kick_efd = -1;
     return dev;
 }
 
@@ -102,6 +119,206 @@ static void virtio_console_event_handler(int fd, int epoll_type, void *param) {
     pthread_mutex_unlock(&dev->rx_lock);
 }
 
+static void console_tx_wake(ConsoleDev *dev) {
+    uint64_t one = 1;
+
+    if (dev->tx_kick_efd < 0)
+        return;
+    do {
+        if (write(dev->tx_kick_efd, &one, sizeof(one)) >= 0)
+            break;
+    } while (errno == EINTR);
+}
+
+static void console_tx_drain_wakeup(ConsoleDev *dev) {
+    uint64_t val;
+
+    if (dev->tx_kick_efd < 0)
+        return;
+    do {
+        if (read(dev->tx_kick_efd, &val, sizeof(val)) >= 0)
+            break;
+    } while (errno == EINTR);
+}
+
+static void console_tx_end_reset(ConsoleDev *dev) {
+    if (!dev || !dev->tx_mtx_initialized)
+        return;
+    pthread_mutex_lock(&dev->tx_mtx);
+    if (dev->tx_reset) {
+        dev->tx_reset = false;
+        pthread_cond_broadcast(&dev->tx_cond);
+    }
+    pthread_mutex_unlock(&dev->tx_mtx);
+}
+
+/* Wait at a worker loop boundary while the device is being reset. */
+static bool console_tx_worker_gate(ConsoleDev *dev) {
+    bool closing;
+
+    pthread_mutex_lock(&dev->tx_mtx);
+    if (dev->tx_reset) {
+        dev->tx_iov_count = 0;
+        dev->tx_written = 0;
+        dev->tx_paused = true;
+        pthread_cond_broadcast(&dev->tx_cond);
+        while (dev->tx_reset && !dev->tx_close)
+            pthread_cond_wait(&dev->tx_cond, &dev->tx_mtx);
+        dev->tx_paused = false;
+    }
+    closing = dev->tx_close;
+    pthread_mutex_unlock(&dev->tx_mtx);
+    return closing;
+}
+
+/* Account @len bytes accepted by the pty against the pending chain. */
+static void console_tx_advance(ConsoleDev *dev, size_t len) {
+    while (len > 0 && dev->tx_iov_pos < dev->tx_iov_count) {
+        struct iovec *iov = &dev->tx_iov[dev->tx_iov_pos];
+
+        if (len >= iov->iov_len) {
+            len -= iov->iov_len;
+            dev->tx_iov_pos++;
+        } else {
+            iov->iov_base = (uint8_t *)iov->iov_base + len;
+            iov->iov_len -= len;
+            len = 0;
+        }
+    }
+}
+
+enum console_tx_step {
+    CONSOLE_TX_IDLE,
+    CONSOLE_TX_PROGRESS,
+    CONSOLE_TX_BLOCKED,
+};
+
+static enum console_tx_step console_tx_step(ConsoleDev *dev, VirtQueue *vq) {
+    if (dev->tx_iov_count == 0) {
+        struct VirtioBufConfig cfg = {
+            .out_iov = dev->tx_iov,
+            .max_out = VIRTQUEUE_CONSOLE_MAX_SIZE,
+        };
+        struct VirtioRequest req;
+        uint16_t idx;
+        int n;
+
+        if (vq_is_empty(vq))
+            return CONSOLE_TX_IDLE;
+
+        idx = vq->avail_ring->ring[vq->last_avail_idx & (vq->num - 1)];
+        n = process_descriptor_chain_buf(vq, idx, &cfg, &req);
+        if (n < 1 || req.out_count == 0) {
+            log_error("console tx: invalid descriptor chain at %u", idx);
+            if (n < 1)
+                vq->last_avail_idx++;
+            update_used_ring(vq, idx, 0);
+            return CONSOLE_TX_PROGRESS;
+        }
+        dev->tx_iov_count = req.out_count;
+        dev->tx_iov_pos = 0;
+        dev->tx_desc_idx = idx;
+        dev->tx_written = 0;
+    }
+
+    while (dev->tx_iov_count > 0) {
+        ssize_t len = writev(dev->master_fd,
+                             &dev->tx_iov[dev->tx_iov_pos],
+                             (int)(dev->tx_iov_count - dev->tx_iov_pos));
+
+        if (len > 0) {
+            dev->tx_written += (size_t)len;
+            console_tx_advance(dev, (size_t)len);
+            if (dev->tx_iov_pos == dev->tx_iov_count) {
+                dev->tx_iov_count = 0;
+                break;
+            }
+            continue;
+        }
+        if (len == 0) {
+            dev->tx_iov_count = 0;
+            break;
+        }
+        if (errno == EINTR)
+            continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return CONSOLE_TX_BLOCKED;
+
+        log_error("console tx: write to pty failed, errno=%d", errno);
+        dev->tx_iov_count = 0;
+        break;
+    }
+
+    update_used_ring(vq, dev->tx_desc_idx, (uint32_t)dev->tx_written);
+    dev->tx_iov_count = 0;
+    dev->tx_written = 0;
+    return CONSOLE_TX_PROGRESS;
+}
+
+static bool console_tx_pump(ConsoleDev *dev, VirtQueue *vq, bool *blocked) {
+    bool completed = false;
+
+    *blocked = false;
+    if (!vq->avail_ring || !vq->used_ring)
+        return false;
+    if (dev->tx_iov_count == 0 && vq_is_empty(vq))
+        return false;
+
+    for (;;) {
+        enum console_tx_step step;
+
+        virtqueue_disable_notify(vq);
+        for (;;) {
+            step = console_tx_step(dev, vq);
+            if (step != CONSOLE_TX_PROGRESS) {
+                *blocked = (step == CONSOLE_TX_BLOCKED);
+                break;
+            }
+            completed = true;
+        }
+        virtqueue_enable_notify(vq);
+        if (*blocked || vq_is_empty(vq))
+            break;
+    }
+    return completed;
+}
+
+static void *console_tx_worker(void *arg) {
+    VirtIODevice *vdev = (VirtIODevice *)arg;
+    ConsoleDev *dev = vdev->dev;
+    VirtQueue *vq = &vdev->vqs[CONSOLE_QUEUE_TX];
+
+    while (!console_tx_worker_gate(dev)) {
+        struct pollfd fds[2];
+        bool blocked = false;
+        int ret;
+
+        if (console_tx_pump(dev, vq, &blocked))
+            virtio_inject_irq(vq);
+
+        fds[0].fd = dev->tx_kick_efd;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        fds[1].fd = blocked ? dev->master_fd : -1;
+        fds[1].events = POLLOUT;
+        fds[1].revents = 0;
+
+        ret = poll(fds, 2, -1);
+        if (ret < 0) {
+            if (errno == EINTR)
+                continue;
+            log_error("console tx: poll failed, errno=%d", errno);
+            continue;
+        }
+        if (fds[0].revents & POLLIN)
+            console_tx_drain_wakeup(dev);
+        if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL))
+            log_error("console tx: pty master error, revents=%#x",
+                      fds[1].revents);
+    }
+    return NULL;
+}
+
 static int virtio_console_init(VirtIODevice *vdev) {
     ConsoleDev *dev = (ConsoleDev *)vdev->dev;
     int master_fd, slave_fd;
@@ -167,6 +384,18 @@ static int virtio_console_init(VirtIODevice *vdev) {
         return -1;
     }
 
+    dev->tx_kick_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (dev->tx_kick_efd < 0) {
+        log_error("console: failed to create TX eventfd, errno is %d", errno);
+        return -1;
+    }
+    if (pthread_create(&dev->tx_tid, NULL, console_tx_worker, vdev) != 0) {
+        log_error("console: failed to create the TX worker");
+        close(dev->tx_kick_efd);
+        dev->tx_kick_efd = -1;
+        return -1;
+    }
+    dev->tx_thread_started = true;
     return 0;
 }
 
@@ -184,41 +413,13 @@ static int virtio_console_rxq_notify_handler(VirtIODevice *vdev,
     return ret;
 }
 
-static void virtq_tx_handle_one_request(ConsoleDev *dev, VirtQueue *vq) {
-    int n;
-    uint16_t idx;
-    ssize_t len;
-    struct iovec *iov = NULL;
-    if (dev->master_fd < 0) {
-        log_error("Console master fd is not ready");
-        return;
-    }
-
-    n = process_descriptor_chain(vq, &idx, &iov, NULL, 0, false);
-
-    if (n < 1) {
-        return;
-    }
-
-    len = writev(dev->master_fd, iov, n);
-    if (len < 0) {
-        log_error("Failed to write to console, errno is %d", errno);
-    }
-    update_used_ring(vq, idx, 0);
-    free(iov);
-}
-
 static int virtio_console_txq_notify_handler(VirtIODevice *vdev,
                                              VirtQueue *vq) {
-    log_debug("%s", __func__);
-    while (!virtqueue_is_empty(vq)) {
-        virtqueue_disable_notify(vq);
-        while (!virtqueue_is_empty(vq)) {
-            virtq_tx_handle_one_request(vdev->dev, vq);
-        }
-        virtqueue_enable_notify(vq);
-    }
-    virtio_inject_irq(vq);
+    ConsoleDev *dev = (ConsoleDev *)vdev->dev;
+
+    (void)vq;
+    console_tx_end_reset(dev);
+    console_tx_wake(dev);
     return 0;
 }
 
@@ -238,7 +439,30 @@ static void virtio_console_set_queue_ready(VirtIODevice *vdev, VirtQueue *vq,
 }
 
 static void virtio_console_reset(VirtIODevice *vdev) {
+    ConsoleDev *dev = vdev ? vdev->dev : NULL;
+
     virtio_console_set_queue_ready(vdev, &vdev->vqs[CONSOLE_QUEUE_RX], 0);
+    if (!dev || !dev->tx_mtx_initialized)
+        return;
+
+    pthread_mutex_lock(&dev->tx_mtx);
+    dev->tx_reset = true;
+    pthread_mutex_unlock(&dev->tx_mtx);
+    console_tx_wake(dev);
+
+    pthread_mutex_lock(&dev->tx_mtx);
+    while (dev->tx_thread_started && !dev->tx_paused && !dev->tx_close)
+        pthread_cond_wait(&dev->tx_cond, &dev->tx_mtx);
+    pthread_mutex_unlock(&dev->tx_mtx);
+}
+
+static void virtio_console_status_changed(VirtIODevice *vdev, uint32_t status) {
+    ConsoleDev *dev = vdev ? vdev->dev : NULL;
+
+    if (!dev || !(status & VIRTIO_CONFIG_S_DRIVER_OK))
+        return;
+    console_tx_end_reset(dev);
+    console_tx_wake(dev);
 }
 
 static void virtio_console_close(VirtIODevice *vdev) {
@@ -253,6 +477,22 @@ static void virtio_console_close(VirtIODevice *vdev) {
             free(dev->event);
             dev->event = NULL;
         }
+        if (dev->tx_mtx_initialized) {
+            pthread_mutex_lock(&dev->tx_mtx);
+            dev->tx_close = true;
+            if (dev->tx_cond_initialized)
+                pthread_cond_broadcast(&dev->tx_cond);
+            pthread_mutex_unlock(&dev->tx_mtx);
+        }
+        console_tx_wake(dev);
+        if (dev->tx_thread_started)
+            pthread_join(dev->tx_tid, NULL);
+        if (dev->tx_kick_efd >= 0)
+            close(dev->tx_kick_efd);
+        if (dev->tx_cond_initialized)
+            pthread_cond_destroy(&dev->tx_cond);
+        if (dev->tx_mtx_initialized)
+            pthread_mutex_destroy(&dev->tx_mtx);
         if (dev->master_fd >= 0)
             close(dev->master_fd);
         if (dev->slave_keepalive_fd >= 0)
@@ -283,6 +523,7 @@ const struct virtio_device_ops virtio_console_ops = {
     .init = virtio_console_do_init,
     .close = virtio_console_close,
     .reset = virtio_console_reset,
+    .status_changed = virtio_console_status_changed,
     .set_queue_ready = virtio_console_set_queue_ready,
     .notify_handlers =
         {

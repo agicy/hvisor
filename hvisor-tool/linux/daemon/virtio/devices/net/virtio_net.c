@@ -28,6 +28,10 @@ static NetDev *init_net_dev(const uint8_t mac[]) {
     NetDev *dev = calloc(1, sizeof(NetDev));
     if (!dev)
         return NULL;
+    if (pthread_mutex_init(&dev->rx_lock, NULL) != 0) {
+        free(dev);
+        return NULL;
+    }
     memcpy(dev->config.mac, mac, sizeof(dev->config.mac));
     dev->config.status = VIRTIO_NET_S_LINK_UP;
     dev->tapfd = -1;
@@ -67,12 +71,14 @@ static int open_tap(const char *devname) {
 static int virtio_net_rxq_notify_handler(VirtIODevice *vdev, VirtQueue *vq) {
     log_debug("virtio_net_rxq_notify_handler");
     NetDev *net = vdev->dev;
+    pthread_mutex_lock(&net->rx_lock);
     if (net->rx_ready <= 0) {
         net->rx_ready = 1;
         // When buffers are all used, virtio_net_event_handler will notify the
         // driver.
         virtqueue_disable_notify(vq);
     }
+    pthread_mutex_unlock(&net->rx_lock);
     return 0;
 }
 size_t get_nethdr_size(VirtIODevice *vdev) {
@@ -103,7 +109,9 @@ static void virtio_net_event_handler(int fd, int epoll_type, void *param) {
 
     // if vq is not setup, drop the packet
     uint8_t trashbuf[1600];
+    pthread_mutex_lock(&net->rx_lock);
     if (!net->rx_ready) {
+        pthread_mutex_unlock(&net->rx_lock);
         read(net->tapfd, trashbuf, sizeof(trashbuf));
         return;
     }
@@ -111,6 +119,7 @@ static void virtio_net_event_handler(int fd, int epoll_type, void *param) {
     if (virtqueue_is_empty(vq)) {
         read(net->tapfd, trashbuf, sizeof(trashbuf));
         virtio_inject_irq(vq);
+        pthread_mutex_unlock(&net->rx_lock);
         return;
     }
     uint16_t batch_indices[VIRTQUEUE_NET_MAX_SIZE];
@@ -171,6 +180,7 @@ static void virtio_net_event_handler(int fd, int epoll_type, void *param) {
     if (batch_count > 0)
         update_used_ring_batch(vq, batch_indices, batch_lens, batch_count);
     virtio_inject_irq(vq);
+    pthread_mutex_unlock(&net->rx_lock);
 }
 
 static void virtq_tx_handle_one_request(VirtIODevice *vdev, VirtQueue *vq,
@@ -271,7 +281,9 @@ static void net_on_status(VirtIODevice *vdev, uint32_t status) {
     }
 
     if (status == 0) {
+        pthread_mutex_lock(&net->rx_lock);
         net->rx_ready = 0;
+        pthread_mutex_unlock(&net->rx_lock);
     }
 }
 
@@ -309,7 +321,9 @@ static void virtio_net_reset(VirtIODevice *vdev) {
     if (!vdev || !vdev->dev)
         return;
     NetDev *dev = vdev->dev;
+    pthread_mutex_lock(&dev->rx_lock);
     dev->rx_ready = false;
+    pthread_mutex_unlock(&dev->rx_lock);
 }
 
 static void virtio_net_close(VirtIODevice *vdev) {
@@ -328,6 +342,7 @@ static void virtio_net_close(VirtIODevice *vdev) {
         dev->tapfd = -1;
         free(dev->in_iov);
         free(dev->out_iov);
+        pthread_mutex_destroy(&dev->rx_lock);
         free(dev);
         vdev->dev = NULL;
     }

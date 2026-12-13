@@ -29,6 +29,29 @@ typedef struct virtio_console_dev {
     pthread_mutex_t rx_lock;
     bool rx_ready;
     struct hvisor_event *event;
+
+    /*
+     * TX queue worker (guest -> pty).  The upstream console handler used to
+     * complete a TX descriptor even when nonblocking writev() returned
+     * EAGAIN or only part of the chain; that loses guest output under pty
+     * backpressure.  Keep the pending chain and wait for POLLOUT instead.
+     */
+    int tx_kick_efd;
+    pthread_t tx_tid;
+    bool tx_thread_started;
+    bool tx_paused;
+    struct iovec tx_iov[VIRTQUEUE_CONSOLE_MAX_SIZE];
+    unsigned int tx_iov_count;
+    unsigned int tx_iov_pos;
+    uint16_t tx_desc_idx;
+    size_t tx_written;
+
+    pthread_mutex_t tx_mtx;
+    pthread_cond_t tx_cond;
+    bool tx_mtx_initialized;
+    bool tx_cond_initialized;
+    bool tx_reset;
+    bool tx_close;
 } ConsoleDev;
 
 extern const struct virtio_device_ops virtio_console_ops;
