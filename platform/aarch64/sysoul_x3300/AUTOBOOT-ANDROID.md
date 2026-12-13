@@ -472,6 +472,11 @@ GKI 与 DTB 的关系（容易混淆，构建侧务必对齐）：
   `/opt/hvisor/zone2-android14.dtb`，由本仓库
   `platform/aarch64/sysoul_x3300/image/dts/zone2-android.dts` 编译，**不是**
   Android 构建产物里的那个 DTB。
+- 该 DTB 的 `androidboot.boot_devices` 必须写 virtio-mmio 平台名
+  `ffa70000.virtio_mmio,ffa90000.virtio_mmio`，不能写 `vda`。Android
+  first-stage 只为 boot device 创建 `/dev/block/by-name/*`；写成 `vda` 会
+  找不到 `/dev/block/by-name/super`，在读取 super 之前就
+  `reboot --bootloader`。
 - U-Boot 自己的控制 DTB 嵌在 `uboot.img` 的 FIT `fdt` 节点里；`out/boot/rk3588-sysoul_x3300.dtb`
   是 Linux kernel 板级 DTB，不是 U-Boot DTB，boot.scr 也不会加载它。SD 禁用 +
   UART5 m0 的改动做在 U-Boot board DTS（§5）。

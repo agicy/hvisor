@@ -14,8 +14,10 @@
  *     cru/pmucru/power-controller nodes stay as dead phandle anchors
  *     (status disabled, registers not mapped)
  *   - console=hvc0 over virtio (no physical uart in this zone)
- *   - androidboot.boot_devices=vda: Android 14 first-stage init finds
- *     the virtio system disk; userdata is /dev/block/vdb1
+ *   - androidboot.boot_devices=ffa70000.virtio_mmio,ffa90000.virtio_mmio:
+ *     Android first-stage only creates /dev/block/by-name/* for partitions on
+ *     a boot device.  virtio-mmio devices are named <reg>.<node> by Linux, not
+ *     vda/vdb, so the platform device names are required here.
  *
  * Known deltas vs bare-metal android:
  *   - gpu clk_mali arrives via VirtIO-SCMI virtual id 0 (same SCP
@@ -8899,7 +8901,7 @@
 	 * initrd is staged by hvisor-tool at 0x5b000000; its end must be
 	 * updated to the actual Android 14 ramdisk size. */
 	chosen {
-		bootargs = "console=hvc0 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 androidboot.hardware=rk30board androidboot.boot_devices=vda androidboot.console=hvc0 androidboot.wificountrycode=CN androidboot.force_normal_boot=1 androidboot.selinux=permissive buildvariant=userdebug no_console_suspend androidboot.healthd.fake_battery=1 androidboot.reboot_on_failure=0";
+		bootargs = "console=hvc0 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 androidboot.hardware=rk30board androidboot.boot_devices=ffa70000.virtio_mmio,ffa90000.virtio_mmio androidboot.console=hvc0 androidboot.wificountrycode=CN androidboot.force_normal_boot=1 androidboot.selinux=permissive buildvariant=userdebug no_console_suspend androidboot.healthd.fake_battery=1 androidboot.reboot_on_failure=0";
 		linux,initrd-start = <0x5b000000>;
 		linux,initrd-end = <0x5d126852>;
 	};

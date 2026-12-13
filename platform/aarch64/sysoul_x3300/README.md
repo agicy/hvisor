@@ -103,9 +103,12 @@ directory; adjust to the deployed file names.)
 2. **zone2 android dts source of truth**: the shipped `zone2-android.dtb`
    is self-contained; if you regenerate from the SDK, the *effective* board
    dts is `rk3588-evb7-lp4-v10-test.dts` (not `xiuos_rk3588*.dts`).
-3. eMMC remains a full passthrough device: android boots with
-   `androidboot.boot_devices=fe2e0000.mmc` exactly as before; no
-   virtio-blk / init by-name changes are needed.
+3. zone2 storage is virtio-blk, not eMMC passthrough.  Android's
+   first-stage only creates `/dev/block/by-name/*` for boot devices, and
+   Linux names virtio-mmio platform devices `<reg>.<node>`, so the DTB uses
+   `androidboot.boot_devices=ffa70000.virtio_mmio,ffa90000.virtio_mmio`
+   (system/data disks).  Setting it to `vda` leaves the by-name links absent
+   and first-stage reboots to the bootloader before reading super.
 4. Android has no physical uart (console=hvc0, no earlycon): kernel early
    output before hvc0 registration is invisible by design.
 5. Root zone console moved from uart3/ttyFIQ0 to plain uart2 (ttyS2) —
